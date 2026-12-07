@@ -10,38 +10,26 @@ namespace{
 constexpr int NUM_THREADS = 256;
 constexpr int ELE_PER_THREAD = 32;
 constexpr int THREADS_PER_WARP = 32;
-constexpr int d_k = 128; // we are taking this as a constnat for this entire project since the fixtures follow d_k = 128
+constexpr int d_k = 128;
+constexpr int NUM_CHUNKS_PER_BLOCK = 4; 
 
-    __global__ void decode_01(const half* q, const half* K, const half* V, half* o, size_t num_heads, size_t seq_len){
+    __global__ void decode_02_split(const half* q, const half* K, const half* V, half* o, size_t num_heads, size_t seq_len){
 
         
-        const float scale = rsqrtf((float)d_k); // for 1 / root d_k
+        const float scale = rsqrtf((float)d_k);
 
         // define the shared mem
         extern __shared__ float scores[];
-
-        // q is [32, 128]
-        // K is [32, 100, 128] // considering that the length is 100 for now to keep it simple
-        // V is [32, 100, 128]
-        // o will be [32, 128]
-
-        // one block takes in one head and per block there are threads.
-        // here we are using grid(num_heads) so that means we have 32 thread blocks and block(256) means we have 256 threads per block
-        // part 1 . 
 
         size_t bx = blockIdx.x;
         size_t tx = threadIdx.x;
 
 
-        // since each head is for each block, we can write the code as in that we are inside one block so the shapes are : 
-        // q = [128], K = [100, 128], V = [100, 128]
-
         size_t rows_per_phase = NUM_THREADS / (d_k / ELE_PER_THREAD); // 256 / (128 / 32) = 256 / 4 = 64
-        size_t phases = ceil_div(seq_len, rows_per_phase); // for example : 100 / 64  = 1 phases (threads / elements per thread)
+        size_t phases = ceil_div(seq_len, rows_per_phase);
         
         size_t q_offset = bx * d_k;
         size_t k_v_offset = bx * d_k * seq_len;
-
 
 
         // load the q values into registeres since the q val does not change across phases since it's 1d [128];
@@ -56,7 +44,6 @@ constexpr int d_k = 128; // we are taking this as a constnat for this entire pro
 
             const size_t row = ph * ELE_PER_THREAD * NUM_THREADS + tx * ELE_PER_THREAD;
 
-            // the main accumulator loop for k and v
             size_t k_address = k_v_offset + row;
 
             float accu = 0.0f;
@@ -72,8 +59,6 @@ constexpr int d_k = 128; // we are taking this as a constnat for this entire pro
             
             }
 
-            // now there are 256 threads per phase and per warp 32. each warp now has total of 8 score values (8 rows) cuz we had 4 as the warp shuffle reduction
-            // so every thread at index 0, 4, 8, ... has the final acc for the row 0, 1, 2 ....
             size_t row_start_within_head = ph * rows_per_phase + tx / (d_k / ELE_PER_THREAD);
 
             if(tx % (d_k / ELE_PER_THREAD) == 0 && row_start_within_head < seq_len){
@@ -85,16 +70,7 @@ constexpr int d_k = 128; // we are taking this as a constnat for this entire pro
 
         __syncthreads();
 
-        // now the softmax
-        // we will follow four steps:
-        // 1. get the max (will use one thread per element side by side to read from the memory and compare and finally use thread shuffling to get the max)
-        // 2. calculate the numerator
-        // 3. calculate the denominator 
-        // final ouput
-
-        // step 1 
-
-        // the shared memory have the scores (our indexing will make sure to avoid shared mem bank conflicts which is why isntead of going with contigous memory per thread, we went with this one !)
+        // using the m, l, o notation from online softmax 
 
         size_t total_iterations = ceil_div(seq_len, size_t(NUM_THREADS));
         float m = -INFINITY;
@@ -118,8 +94,6 @@ constexpr int d_k = 128; // we are taking this as a constnat for this entire pro
         }
 
 
-        // now per warp. here there are 8 warps. each warps first thread has the max. since these are spreaded across different warps, we cant do the thread shuffling here. so we have another shared mem for that.
-        // so every thread that is multiple of 8 
         size_t warp_max_smem_index = seq_len + tx / THREADS_PER_WARP;
 
         if((tx % THREADS_PER_WARP) == 0 && warp_max_smem_index < ( seq_len + THREADS_PER_WARP)){
@@ -167,9 +141,9 @@ constexpr int d_k = 128; // we are taking this as a constnat for this entire pro
 
         __syncthreads();
 
-        float final_denominator_scalar = 0;
+        float l = 0.0f;
         for(size_t idx = 0; idx < (NUM_THREADS / THREADS_PER_WARP); idx++){
-            final_denominator_scalar += scores[seq_len + idx];
+            l += scores[seq_len + idx];
         }
 
         __syncthreads();
@@ -219,17 +193,38 @@ constexpr int d_k = 128; // we are taking this as a constnat for this entire pro
 
 
     }
+
+    __global__ void decode_02_merge(const half* q, const half* K, const half* V, half* o, size_t num_heads, size_t seq_len){
+        
+    }
+
 } // namespace
 
-void decode_01_single_block_fp16(const half* q, const half* K, const half* V, half* o, int num_heads, int seq_len, cudaStream_t stream){
+void decode_02_split_kv_fp16(const half* q, const half* K, const half* V, half* o, int num_heads, int seq_len, cudaStream_t stream){
 
-    dim3 grid(num_heads);
+    size_t total_blocks = num_heads * NUM_CHUNKS_PER_BLOCK;
+    dim3 grid(total_blocks);
     dim3 block(NUM_THREADS);
-    size_t scores_smem_bytes = sizeof(float) * seq_len; // for scores shared mem
+    size_t scores_smem_bytes = sizeof(float) * seq_len;
     size_t max_per_warp_bytes = sizeof(float) * (NUM_THREADS / THREADS_PER_WARP);
     size_t c_loop_bytes = sizeof(float) * d_k;
     size_t shmem_bytes = scores_smem_bytes + max_per_warp_bytes + c_loop_bytes;
-    decode_01<<<grid, block, shmem_bytes, stream>>>(q, K, V, o, num_heads, seq_len);
+
+    // new buffer for merge step. We will have 3 seperate vectors for m, l and o. the m and l are scalars (one per chunk(block)) while the o is a vector [d_k] per chunk(block)
+
+    static float *d_m = nullptr;
+    static float *d_l = nullptr;
+    static float *d_o = nullptr;
+
+
+    if(d_m == nullptr || d_l == nullptr || d_o == nullptr){
+        CUDA_CHECK(cudaMalloc((void**)&d_m, total_blocks * sizeof(float)));
+        CUDA_CHECK(cudaMalloc((void**)&d_l, total_blocks * sizeof(float)));
+        CUDA_CHECK(cudaMalloc((void**)&d_o, total_blocks * d_k * sizeof(float)));
+    }
+
+    decode_02_split<<<grid, block, shmem_bytes, stream>>>(q, K, V, o, num_heads, seq_len);
+    decode_02_merge<<<grid, block, shmem_bytes, stream>>>(q, K, V, o, num_heads, seq_len);
     CUDA_CHECK(cudaGetLastError());
 
 }
