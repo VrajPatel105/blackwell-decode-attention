@@ -11,7 +11,7 @@ constexpr int NUM_THREADS = 256;
 constexpr int ELE_PER_THREAD = 32;
 constexpr int THREADS_PER_WARP = 32;
 constexpr int d_k = 128;
-constexpr int NUM_CHUNKS_PER_BLOCK = 4; 
+constexpr int S = 4; // the number we are splitting our one one head with 
 
     __global__ void decode_02_split(const half* q, const half* K, const half* V, half* o, size_t num_heads, size_t seq_len){
 
@@ -202,16 +202,21 @@ constexpr int NUM_CHUNKS_PER_BLOCK = 4;
 
 void decode_02_split_kv_fp16(const half* q, const half* K, const half* V, half* o, int num_heads, int seq_len, cudaStream_t stream){
 
-    size_t total_blocks = num_heads * NUM_CHUNKS_PER_BLOCK;
-    dim3 grid(total_blocks);
-    dim3 block(NUM_THREADS);
-    size_t scores_smem_bytes = sizeof(float) * seq_len;
+    size_t total_blocks = num_heads * S;
+
+    dim3 split_grid(total_blocks);
+    dim3 split_block(NUM_THREADS);
+
+    dim3 merge_grid(num_heads);
+    dim3 merge_block(d_k);
+
+    size_t scores_smem_bytes = sizeof(float) * ceil_div(seq_len, S);
     size_t max_per_warp_bytes = sizeof(float) * (NUM_THREADS / THREADS_PER_WARP);
     size_t c_loop_bytes = sizeof(float) * d_k;
     size_t shmem_bytes = scores_smem_bytes + max_per_warp_bytes + c_loop_bytes;
 
     // new buffer for merge step. We will have 3 seperate vectors for m, l and o. the m and l are scalars (one per chunk(block)) while the o is a vector [d_k] per chunk(block)
-
+    // these are buffers for the online softmax
     static float *d_m = nullptr;
     static float *d_l = nullptr;
     static float *d_o = nullptr;
@@ -223,8 +228,8 @@ void decode_02_split_kv_fp16(const half* q, const half* K, const half* V, half* 
         CUDA_CHECK(cudaMalloc((void**)&d_o, total_blocks * d_k * sizeof(float)));
     }
 
-    decode_02_split<<<grid, block, shmem_bytes, stream>>>(q, K, V, o, num_heads, seq_len);
-    decode_02_merge<<<grid, block, shmem_bytes, stream>>>(q, K, V, o, num_heads, seq_len);
+    decode_02_split<<<split_grid, split_block, shmem_bytes, stream>>>(q, K, V, o, d_m, d_l, d_o, num_heads, seq_len);
+    decode_02_merge<<<merge_grid, merge_block, 0, stream>>>(d_m, d_l, d_o, o, num_heads, seq_len);
     CUDA_CHECK(cudaGetLastError());
 
 }
