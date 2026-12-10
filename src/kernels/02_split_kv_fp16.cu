@@ -13,9 +13,13 @@ constexpr int THREADS_PER_WARP = 32;
 constexpr int d_k = 128;
 constexpr int S = 4; // the number we are splitting our one one head with 
 
-    __global__ void decode_02_split(const half* q, const half* K, const half* V, half* o, size_t num_heads, size_t seq_len){
+    __global__ void decode_02_split(const half* q, const half* K, const half* V, half* o, float* m_ptr, float* l_ptr, float* o_ptr, size_t num_heads, size_t seq_len){
 
-        
+        // This is the first split kernel.
+        // Here, the main idea is to get more blocks per SM. 
+        // Compared to previous kernel 01, where one head was one block, here we will split one head into S blocks (chunk). 
+        // this will result in more blocks being taken by a single SM, hence more work parallely within a block itself.
+
         const float scale = rsqrtf((float)d_k);
 
         // define the shared mem
