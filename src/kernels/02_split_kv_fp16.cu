@@ -28,13 +28,28 @@ constexpr int S = 4; // the number we are splitting our one one head with
         size_t bx = blockIdx.x;
         size_t tx = threadIdx.x;
 
+        // bx is     0 1 2 3 , 4 5 6 7 , 8 9 10 11
+        // head is   0 0 0 0 , 1 1 1 1 , 2 2 2  2 
+        // chunk is  0 1 2 3 , 0 1 2 3 , 0 1 2  3
+
+        size_t head = bx / S; // the current head 
+        size_t chunk = bx % S; // current chunk within that head. 
+        size_t rows_per_chunk = ceil_div(seq_len, S);
+        
+        size_t head_offset = head * seq_len * d_k;
+        size_t chunk_offset = chunk * rows_per_chunk * d_k;
+
+        size_t q_offset = head * d_k;
+        size_t k_v_offset = head_offset + chunk_offset;
+
+        size_t chunk_start_row = chunk * rows_per_chunk;
+        size_t chunk_end_row = chunk_start_row + rows_per_chunk;
+        if(chunk_start_row > seq_len) chunk_start_row  = seq_len; // clamp both start and end of the chunk's indexes
+        if(chunk_end_row > seq_len) chunk_end_row = seq_len;
+        size_t chunk_rows = chunk_end_row - chunk_start_row;
 
         size_t rows_per_phase = NUM_THREADS / (d_k / ELE_PER_THREAD); // 256 / (128 / 32) = 256 / 4 = 64
-        size_t phases = ceil_div(seq_len, rows_per_phase);
-        
-        size_t q_offset = bx * d_k;
-        size_t k_v_offset = bx * d_k * seq_len;
-
+        size_t phases = ceil_div(chunk_rows, rows_per_phase);
 
         // load the q values into registeres since the q val does not change across phases since it's 1d [128];
         size_t col_start = tx * ELE_PER_THREAD % d_k;
