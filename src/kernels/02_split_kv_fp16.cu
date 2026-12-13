@@ -206,7 +206,7 @@ constexpr int S = 4; // the number we are splitting our one one head with
 
     }
 
-    __global__ void decode_02_merge(const float* m_ptr, const float* l_ptr, const float* o_ptr, half* o, size_t num_heads, size_t seq_len){
+    __global__ void decode_02_merge(const float* m_ptr, const float* l_ptr, const float* o_ptr, half* out, size_t num_heads, size_t seq_len){
         
         size_t bx = blockIdx.x;
         size_t tx = threadIdx.x;
@@ -226,6 +226,22 @@ constexpr int S = 4; // the number we are splitting our one one head with
                 m = m_i;
             }
         }
+
+        // now we get the f_i which is the rescale factor. f_i = exp(m_i - m)
+        float f_i = 0;
+        float l = 0;
+        float o_intermediate = 0; // naming differently to avoid conflict with the o in func signature
+        for(size_t i = 0; i < S; i++){
+            float m_i = m_ptr[bx * S + i];
+            float l_i = l_ptr[bx * S + i];
+            float o_i = o_ptr[(bx * S + i) * d_k + tx]; // here col is tx itself 
+            
+            f_i = expf((m_i - m));
+            l += f_i * l_i;
+
+            o_intermediate += f_i * o_i;
+        }
+
 
 
     }
