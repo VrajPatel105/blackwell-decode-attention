@@ -1,0 +1,30 @@
+tag: s1
+gpu: RTX 5080 Laptop
+date: 2026-12-13 04:06 UTC
+
+name, driver_version, memory.total [MiB], power.limit [W], temperature.gpu, clocks.max.graphics [MHz]
+NVIDIA GeForce RTX 5080 Laptop GPU, 617.80, 16303 MiB, [N/A], 41, 3090 MHz
+
+Cuda compilation tools, release 13.3, V13.3.73
+Build cuda_13.3.r13.3/compiler.38244171_0
+
+Sat Dec 12 23:07:00 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 615.86                 KMD Version: 617.80        CUDA UMD Version: 13.4     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA GeForce RTX 5080 ...    On  |   00000000:02:00.0 Off |                  N/A |
+| N/A   41C    P0             22W /  174W |       0MiB /  16303MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
