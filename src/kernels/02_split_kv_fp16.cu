@@ -194,9 +194,15 @@ constexpr int S = 4; // the number we are splitting our one one head with
 
         if (row_group == 0) {
             float final_sum = acc + scores[chunk_rows + (NUM_THREADS / THREADS_PER_WARP) + tx];
-            o[q_offset + tx] = __float2half(final_sum);
+            o_ptr[bx * d_k + tx] = final_sum;
         }
 
+        // write the k and v pointers as well
+
+        if (tx == 0) {
+            m_ptr[bx] = m;
+            l_ptr[bx] = l;
+        }
 
     }
 
