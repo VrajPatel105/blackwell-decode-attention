@@ -67,7 +67,7 @@ constexpr int S = 4; // the number we are splitting our one one head with
 
             float accu = 0.0f;
             for(size_t k = 0; k < ELE_PER_THREAD; k++){
-                if(k_address + k < (k_v_offset + d_k * seq_len)){
+                if(k_address + k < (k_v_offset + d_k * chunk_rows)){
                     accu += q_value_register[k] * __half2float(K[k_address + k]);
                 }
             }
@@ -80,7 +80,7 @@ constexpr int S = 4; // the number we are splitting our one one head with
 
             size_t row_start_within_head = ph * rows_per_phase + tx / (d_k / ELE_PER_THREAD);
 
-            if(tx % (d_k / ELE_PER_THREAD) == 0 && row_start_within_head < seq_len){
+            if(tx % (d_k / ELE_PER_THREAD) == 0 && row_start_within_head < chunk_rows){
                 scores[row_start_within_head] = accu * scale;
             }
 
@@ -91,11 +91,11 @@ constexpr int S = 4; // the number we are splitting our one one head with
 
         // using the m, l, o notation from online softmax 
 
-        size_t total_iterations = ceil_div(seq_len, size_t(NUM_THREADS));
+        size_t total_iterations = ceil_div(chunk_rows, size_t(NUM_THREADS));
         float m = -INFINITY;
         for(size_t iteration = 0; iteration < total_iterations; iteration++){
             
-            if( (iteration * NUM_THREADS + tx) < seq_len){
+            if( (iteration * NUM_THREADS + tx) < chunk_rows){
                 float new_m = scores[ iteration * NUM_THREADS + tx];
                 if(new_m > m){
                     m = new_m;
@@ -113,9 +113,9 @@ constexpr int S = 4; // the number we are splitting our one one head with
         }
 
 
-        size_t warp_max_smem_index = seq_len + tx / THREADS_PER_WARP;
+        size_t warp_max_smem_index = chunk_rows + tx / THREADS_PER_WARP;
 
-        if((tx % THREADS_PER_WARP) == 0 && warp_max_smem_index < ( seq_len + THREADS_PER_WARP)){
+        if((tx % THREADS_PER_WARP) == 0 && warp_max_smem_index < ( chunk_rows + THREADS_PER_WARP)){
             scores[warp_max_smem_index] = m;
         }
 
@@ -123,7 +123,7 @@ constexpr int S = 4; // the number we are splitting our one one head with
 
         for(size_t idx = 0; idx < (NUM_THREADS / THREADS_PER_WARP); idx++){
 
-            float new_m = scores[seq_len + idx];
+            float new_m = scores[chunk_rows + idx];
             if(new_m > m){
                 m = new_m;
             }
@@ -138,7 +138,7 @@ constexpr int S = 4; // the number we are splitting our one one head with
         float running_sum = 0.0f; // denominator
         for(size_t iteration = 0; iteration < total_iterations; iteration++){
 
-            if( (iteration * NUM_THREADS + tx ) < seq_len){
+            if( (iteration * NUM_THREADS + tx ) < chunk_rows){
                 float new_score = expf(scores[iteration * NUM_THREADS + tx] - m);
                 scores[iteration * NUM_THREADS + tx ] = new_score;
                 running_sum += new_score;
@@ -152,9 +152,9 @@ constexpr int S = 4; // the number we are splitting our one one head with
             running_sum += __shfl_down_sync(FULL_MASK, running_sum, offset);
         }
 
-        size_t running_sum_smem_index = seq_len + tx / THREADS_PER_WARP; // we will override the previous shared mem 
+        size_t running_sum_smem_index = chunk_rows + tx / THREADS_PER_WARP; // we will override the previous shared mem 
 
-        if((tx % THREADS_PER_WARP) == 0 && running_sum_smem_index < ( seq_len + THREADS_PER_WARP)){
+        if((tx % THREADS_PER_WARP) == 0 && running_sum_smem_index < ( chunk_rows + THREADS_PER_WARP)){
             scores[running_sum_smem_index] = running_sum;
         }
 
@@ -162,19 +162,7 @@ constexpr int S = 4; // the number we are splitting our one one head with
 
         float l = 0.0f;
         for(size_t idx = 0; idx < (NUM_THREADS / THREADS_PER_WARP); idx++){
-            l += scores[seq_len + idx];
-        }
-
-        __syncthreads();
-
-        // step 4 final one : num / den. which is overriding the values in the smem to new smem[val] / final_denominator_scalar
-        
-        for(size_t iteration = 0; iteration < total_iterations; iteration++){
-
-            if( (iteration * NUM_THREADS + tx ) < seq_len){
-                scores[iteration * NUM_THREADS + tx ] = scores[iteration * NUM_THREADS + tx] / final_denominator_scalar;
-            }
-
+            l += scores[chunk_rows + idx];
         }
 
         __syncthreads();
@@ -184,12 +172,12 @@ constexpr int S = 4; // the number we are splitting our one one head with
         size_t row_group = tx / d_k;
         float acc = 0.0f;
 
-        int total_ph = ceil_div(seq_len, size_t(2));
+        int total_ph = ceil_div(chunk_rows, size_t(2));
         for(size_t ph = 0; ph < total_ph; ph++){
 
             size_t p = row_group + 2 * ph;
 
-            if(p < seq_len){
+            if(p < chunk_rows){
                 float w = scores[p];
                 float v = __half2float(V[k_v_offset + p * d_k + col]);
                 acc += w * v;
@@ -197,16 +185,15 @@ constexpr int S = 4; // the number we are splitting our one one head with
 
         }
 
-        // now per col, there are 2 threads. they hold the partial sums. we now add them up 
 
         if (row_group == 1) {
-            scores[seq_len + (NUM_THREADS / THREADS_PER_WARP) + tx - (NUM_THREADS / 2)] = acc;
+            scores[chunk_rows + (NUM_THREADS / THREADS_PER_WARP) + tx - (NUM_THREADS / 2)] = acc;
         }
 
         __syncthreads();
 
         if (row_group == 0) {
-            float final_sum = acc + scores[seq_len + (NUM_THREADS / THREADS_PER_WARP) + tx];
+            float final_sum = acc + scores[chunk_rows + (NUM_THREADS / THREADS_PER_WARP) + tx];
             o[q_offset + tx] = __float2half(final_sum);
         }
 
