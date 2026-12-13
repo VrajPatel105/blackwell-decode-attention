@@ -243,7 +243,7 @@ constexpr int S = 4; // the number we are splitting our one one head with
         }
 
         // final divide o = o_intermediate / l 
-        o[bx * d_k + tx] = __float2half(o_intermediate / l);
+        out[bx * d_k + tx] = __float2half(o_intermediate / l);
 
     }
 
