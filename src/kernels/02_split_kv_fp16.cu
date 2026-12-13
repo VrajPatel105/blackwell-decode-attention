@@ -206,8 +206,28 @@ constexpr int S = 4; // the number we are splitting our one one head with
 
     }
 
-    __global__ void decode_02_merge(const half* q, const half* K, const half* V, half* o, size_t num_heads, size_t seq_len){
+    __global__ void decode_02_merge(const float* m_ptr, const float* l_ptr, const float* o_ptr, half* o, size_t num_heads, size_t seq_len){
         
+        size_t bx = blockIdx.x;
+        size_t tx = threadIdx.x;
+
+        // we will have these main steps: 
+        // get m from m_i (the mptr)
+        // find the interium f_i. f_i = exp(m_i - m)
+        // then rescale the l. l = f_i x l_i
+        // find o = f_i x o_i
+        // out = o / l
+
+        // first step is to get find the m. 
+        float m = -INFINITY;
+        for(size_t i = 0; i < S; i++){
+            float m_i = m_ptr[bx * S + i];
+            if(m < m_i){
+                m = m_i;
+            }
+        }
+
+
     }
 
 } // namespace
