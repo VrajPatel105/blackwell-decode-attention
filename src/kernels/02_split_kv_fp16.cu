@@ -11,7 +11,7 @@ constexpr int NUM_THREADS = 256;
 constexpr int ELE_PER_THREAD = 32;
 constexpr int THREADS_PER_WARP = 32;
 constexpr int d_k = 128;
-constexpr int S = 4; // the number we are splitting our one one head with 
+constexpr int S = 8; // the number we are splitting our one one head with 
 
     __global__ void decode_02_split(const half* q, const half* K, const half* V, half* o, float* m_ptr, float* l_ptr, float* o_ptr, size_t num_heads, size_t seq_len){
 
@@ -282,3 +282,39 @@ void decode_02_split_kv_fp16(const half* q, const half* K, const half* V, half* 
     CUDA_CHECK(cudaGetLastError());
 
 }
+// output 
+// venv) vraj@Vraj:/mnt/c/dev/projects/blackwell-decode-attention$ ./build/decode 2
+// len_1: PASS  max_err=0  nan=0  [02_split_kv_fp16]
+// len_100: PASS  max_err=0.00022763  nan=0  [02_split_kv_fp16]
+// len_1024: PASS  max_err=9.09865e-05  nan=0  [02_split_kv_fp16]
+// len_4097: PASS  max_err=2.99141e-05  nan=0  [02_split_kv_fp16]
+// len_8192: PASS  max_err=2.20686e-05  nan=0  [02_split_kv_fp16]
+
+
+// example for different S that i tried manually. I will use 8192 as the reference size
+// overall, S = 4 works very well compared to any other config.
+
+// S = 1
+// 1   01_single_block_fp16  8192  32  128  1    2.206862e-05  0      0.464576  134234112  288.94    779.09       37.09
+// 2   02_split_kv_fp16      8192  32  128  1    2.206862e-05  0      0.468288  134234112  286.65    779.09       36.79
+
+// S = 2
+// 1   01_single_block_fp16  8192  32  128  1    2.206862e-05  0      0.462560  134234112  290.20    778.66       37.27
+// 2   02_split_kv_fp16      8192  32  128  1    2.206862e-05  0      0.346048  134234112  387.91    778.66       49.82
+
+// S = 4
+// 1   01_single_block_fp16  8192  32  128  1    2.206862e-05  0      0.466624  134234112  287.67    640.63       44.90
+// 2   02_split_kv_fp16      8192  32  128  1    2.206862e-05  0      0.269984  134234112  497.19    640.63       77.61
+
+// S = 8
+// 1   01_single_block_fp16  8192  32  128  1    2.206862e-05  0      0.466432  134234112  287.79    779.05       36.94
+// 2   02_split_kv_fp16      8192  32  128  1    2.206862e-05  0      0.267968  134234112  500.93    779.05       64.30
+
+// S = 16
+// 1   01_single_block_fp16  8192  32  128  1    2.206862e-05  0      0.464640  134234112  288.90    779.87       37.04
+// 2   02_split_kv_fp16      8192  32  128  1    2.206862e-05  0      0.269712  134234112  497.69    779.87       63.82
+
+// cmd used for this 
+// (venv) vraj@Vraj:/mnt/c/dev/projects/blackwell-decode-attention$ cmake --build build && ./build/decode
+// SKIP_NCU=1 SKIP_NSYS=1 ./scripts/run_bench.sh s8 "RTX 5080 Laptop"
+// you can just replace that s8 with your own tag <> :) heheh!
