@@ -1,4 +1,5 @@
 fixtures/
+fixtures_int8/
 venv/
 build/
 __pycache__/
