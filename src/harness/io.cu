@@ -75,6 +75,51 @@ Fixture load_fixture(const string& folder){
 }
 
 
+PagedFixture load_paged_fixture(const string& folder){
+
+    PagedFixture f{};
+
+    ifstream meta(folder + "/meta.txt");
+    if(!meta.is_open()){
+        cerr << "cannot open " << folder << "/meta.txt" << endl;
+        exit(1);
+    }
+
+    regex q_shape(R"(q\.bin: shape=\((\d+), (\d+)\))");
+    string line;
+    while (getline(meta, line)) {
+        smatch m;
+        if (line.rfind("L=", 0) == 0)                     f.L = stoi(line.substr(2));
+        else if (line.rfind("block_size=", 0) == 0)       f.block_size = stoi(line.substr(11));
+        else if (line.rfind("num_total_blocks=", 0) == 0) f.num_total_blocks = stoi(line.substr(17));
+        else if (regex_search(line, m, q_shape)) {
+            f.H = stoi(m[1]);
+            f.D = stoi(m[2]);
+        }
+    }
+
+    // the kernel has BLOCK_SIZE = 64 compiled in
+    if (f.block_size != 64) {
+        cerr << folder << ": block_size is " << f.block_size << ", kernel expects 64" << endl;
+        exit(1);
+    }
+
+    size_t pool  = (size_t)f.num_total_blocks * f.H * f.block_size * f.D;
+    size_t scale = (size_t)f.num_total_blocks * f.H;
+    size_t used  = (f.L + f.block_size - 1) / f.block_size;
+
+    read_bin(folder + "/q.bin", f.q, (size_t)f.H * f.D);
+    read_bin(folder + "/k_pool.bin", f.K_pool, pool);
+    read_bin(folder + "/v_pool.bin", f.V_pool, pool);
+    read_bin(folder + "/k_scale.bin", f.k_scale, scale);
+    read_bin(folder + "/v_scale.bin", f.v_scale, scale);
+    read_bin(folder + "/block_table.bin", f.block_table, used);
+    read_bin(folder + "/expected.bin", f.expected, (size_t)f.H * f.D);
+
+    return f;
+}
+
+
 #ifdef IO_TEST
 int main() {
     Fixture f = load_fixture("fixtures/len_100");

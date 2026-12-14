@@ -63,7 +63,11 @@ if [ ! -d fixtures/len_8192 ]; then
   echo "fixtures missing, generating them (needs torch in the active python)"
   python3 oracle/make_fixtures.py || { echo "could not generate fixtures, stopping"; exit 1; }
 fi
-ls fixtures
+if [ ! -d fixtures_int8/len_8192 ]; then
+  echo "INT8 fixtures missing, generating them"
+  python3 -m oracle.make_fixtures_int8 || { echo "could not generate INT8 fixtures, stopping"; exit 1; }
+fi
+ls fixtures fixtures_int8
 
 # ---------------------------------------------------------------- 4. benchmark
 step "Benchmarking every kernel at every length (ceiling measured on this GPU)"

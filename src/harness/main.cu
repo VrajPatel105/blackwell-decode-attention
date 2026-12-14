@@ -99,19 +99,19 @@ static void print_header(bool csv) {
 }
 
 // timing columns are blank / "-" when the kernel failed its check
-static void print_row(bool csv, const KernelEntry& e, const Fixture& f, const CheckResult& r,
+static void print_row(bool csv, const KernelEntry& e, int H, int L, int D, const CheckResult& r,
                       float ms, double bytes, double gbps, double ceiling, double pct) {
     if (csv) {
         if (r.pass)
             printf("%d,%s,%d,%d,%d,1,%.6e,%d,%.6f,%.0f,%.2f,%.2f,%.2f\n",
-                   e.id, e.name, f.L, f.H, f.D, r.max_abs_err, r.num_nan, ms, bytes, gbps, ceiling, pct);
+                   e.id, e.name, L, H, D, r.max_abs_err, r.num_nan, ms, bytes, gbps, ceiling, pct);
         else
             printf("%d,%s,%d,%d,%d,0,%.6e,%d,,,,%.2f,\n",
-                   e.id, e.name, f.L, f.H, f.D, r.max_abs_err, r.num_nan, ceiling);
+                   e.id, e.name, L, H, D, r.max_abs_err, r.num_nan, ceiling);
         return;
     }
     char len[16];
-    snprintf(len, sizeof(len), "%d", f.L);
+    snprintf(len, sizeof(len), "%d", L);
     if (r.pass)
         printf("%-8s  %-22s  %-5s  %11.2e  %10.5f  %9.1f  %10.2f\n",
                len, e.name, "PASS", r.max_abs_err, ms, gbps, pct);
@@ -119,6 +119,73 @@ static void print_row(bool csv, const KernelEntry& e, const Fixture& f, const Ch
         printf("%-8s  %-22s  %-5s  %11.2e  %10s  %9s  %10s\n",
                len, e.name, "FAIL", r.max_abs_err, "-", "-", "-");
     fflush(stdout);
+}
+
+// one fixture on the device, fp16 or INT8 paged depending on the kernel
+struct DeviceCase {
+    KernelInputs  in;
+    vector<float> expected;
+    vector<void*> allocations;
+    int           D = 0;
+    double        bytes = 0.0;    // what the kernel has to move
+
+    template <typename T>
+    T* upload(const vector<T>& host) {
+        T* d = nullptr;
+        CUDA_CHECK(cudaMalloc((void**)&d, host.size() * sizeof(T)));
+        CUDA_CHECK(cudaMemcpy(d, host.data(), host.size() * sizeof(T), cudaMemcpyHostToDevice));
+        allocations.push_back(d);
+        return d;
+    }
+
+    void make_output() {
+        CUDA_CHECK(cudaMalloc((void**)&in.o, expected.size() * sizeof(half)));
+        allocations.push_back(in.o);
+    }
+
+    void free_all() {
+        for (void* p : allocations) cudaFree(p);
+        allocations.clear();
+    }
+};
+
+static DeviceCase load_case(const string& len, bool paged) {
+    DeviceCase c;
+    if (paged) {
+        PagedFixture f = load_paged_fixture("fixtures_int8/len_" + len);
+        c.in.q           = c.upload(f.q);
+        c.in.K_pool      = c.upload(f.K_pool);
+        c.in.V_pool      = c.upload(f.V_pool);
+        c.in.k_scale     = c.upload(f.k_scale);
+        c.in.v_scale     = c.upload(f.v_scale);
+        c.in.block_table = c.upload(f.block_table);
+        c.in.num_heads   = f.H;
+        c.in.seq_len     = f.L;
+        c.D              = f.D;
+        c.expected       = f.expected;
+
+        // INT8 K and V, their scales, the block table, q in and o out
+        const double blocks = double(f.block_table.size());
+        c.bytes = 2.0 * f.H * f.L * f.D * sizeof(int8_t)
+                + 2.0 * blocks * f.H * sizeof(float)
+                + blocks * sizeof(int)
+                + 2.0 * f.H * f.D * sizeof(half);
+    } else {
+        Fixture f = load_fixture("fixtures/len_" + len);
+        c.in.q         = c.upload(f.q);
+        c.in.K         = c.upload(f.K);
+        c.in.V         = c.upload(f.V);
+        c.in.num_heads = f.H;
+        c.in.seq_len   = f.L;
+        c.D            = f.D;
+        c.expected     = f.expected;
+
+        // K and V once each, plus q in and o out
+        c.bytes = 2.0 * f.H * f.L * f.D * sizeof(half)
+                + 2.0 * f.H * f.D * sizeof(half);
+    }
+    c.make_output();
+    return c;
 }
 
 int main(int argc, char** argv) {
@@ -139,22 +206,14 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        Fixture f = load_fixture("fixtures/len_" + lens[0]);
-        half *d_q, *d_K, *d_V, *d_o;
-        CUDA_CHECK(cudaMalloc((void**)&d_q, f.q.size() * sizeof(half)));
-        CUDA_CHECK(cudaMalloc((void**)&d_K, f.K.size() * sizeof(half)));
-        CUDA_CHECK(cudaMalloc((void**)&d_V, f.V.size() * sizeof(half)));
-        CUDA_CHECK(cudaMalloc((void**)&d_o, f.expected.size() * sizeof(half)));
-        CUDA_CHECK(cudaMemcpy(d_q, f.q.data(), f.q.size() * sizeof(half), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(d_K, f.K.data(), f.K.size() * sizeof(half), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(d_V, f.V.data(), f.V.size() * sizeof(half), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemset(d_o, 0xFF, f.expected.size() * sizeof(half)));
+        DeviceCase c = load_case(lens[0], entry->paged);
+        CUDA_CHECK(cudaMemset(c.in.o, 0xFF, c.expected.size() * sizeof(half)));
 
-        fprintf(stderr, "profiling %s at L=%d (single launch)\n", entry->name, f.L);
-        entry->fn(d_q, d_K, d_V, d_o, f.H, f.L, 0);
+        fprintf(stderr, "profiling %s at L=%d (single launch)\n", entry->name, c.in.seq_len);
+        entry->fn(c.in, 0);
         CUDA_CHECK(cudaDeviceSynchronize());
 
-        cudaFree(d_q); cudaFree(d_K); cudaFree(d_V); cudaFree(d_o);
+        c.free_all();
         return 0;
     }
 
@@ -185,65 +244,48 @@ int main(int argc, char** argv) {
 
     for (const string& len : lens) {
 
-        Fixture f = load_fixture("fixtures/len_" + len);
-
-        half *d_q, *d_K, *d_V, *d_o;
-        vector<half> h_out(f.expected.size());
-
-        CUDA_CHECK(cudaMalloc((void**)&d_q, f.q.size() * sizeof(half)));
-        CUDA_CHECK(cudaMalloc((void**)&d_K, f.K.size() * sizeof(half)));
-        CUDA_CHECK(cudaMalloc((void**)&d_V, f.V.size() * sizeof(half)));
-        CUDA_CHECK(cudaMalloc((void**)&d_o, f.expected.size() * sizeof(half)));
-
-        CUDA_CHECK(cudaMemcpy(d_q, f.q.data(), f.q.size() * sizeof(half), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(d_K, f.K.data(), f.K.size() * sizeof(half), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(d_V, f.V.data(), f.V.size() * sizeof(half), cudaMemcpyHostToDevice));
-
         for (int i = 0; i < NUM_KERNELS; ++i) {
             const KernelEntry& e = KERNELS[i];
             if (args.kernel_id >= 0 && e.id != args.kernel_id) continue;
 
+            DeviceCase c = load_case(len, e.paged);
+            const int H = c.in.num_heads, L = c.in.seq_len, D = c.D;
+            const size_t out_bytes = c.expected.size() * sizeof(half);
+            vector<half> h_out(c.expected.size());
+
             auto run_kernel = [&]() {
-                e.fn(d_q, d_K, d_V, d_o, f.H, f.L, 0);
+                e.fn(c.in, 0);
             };
 
             // poison the output, run once, check against the oracle
-            CUDA_CHECK(cudaMemset(d_o, 0xFF, f.expected.size() * sizeof(half)));
+            CUDA_CHECK(cudaMemset(c.in.o, 0xFF, out_bytes));
             run_kernel();
             CUDA_CHECK(cudaDeviceSynchronize());
-            CUDA_CHECK(cudaMemcpy(h_out.data(), d_o, f.expected.size() * sizeof(half), cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(h_out.data(), c.in.o, out_bytes, cudaMemcpyDeviceToHost));
 
-            const CheckResult r = compare(h_out, f.expected);
+            const CheckResult r = compare(h_out, c.expected);
             if (!r.pass) any_fail = true;
 
             if (!args.bench) {
                 printf("len_%s: %s  max_err=%g  nan=%d  [%s]\n",
                        len.c_str(), r.pass ? "PASS" : "FAIL", r.max_abs_err, r.num_nan, e.name);
-                continue;
+            } else if (!r.pass) {
+                print_row(args.csv, e, H, L, D, r, 0.0f, 0.0, 0.0, ceiling, 0.0);
+            } else {
+                auto flush_l2 = [&]() {
+                    CUDA_CHECK(cudaMemsetAsync(d_flush, 0, flush_bytes, 0));
+                };
+
+                const float est_ms = time_kernels(run_kernel, 1, 1, flush_l2);
+                const float ms = time_kernels(run_kernel, WARMUP, choose_iterations(est_ms), flush_l2);
+                const double gbps = c.bytes / (ms / 1e3) / 1e9;
+                const double pct  = gbps / ceiling * 100.0;
+
+                print_row(args.csv, e, H, L, D, r, ms, c.bytes, gbps, ceiling, pct);
             }
 
-            if (!r.pass) {
-                print_row(args.csv, e, f, r, 0.0f, 0.0, 0.0, ceiling, 0.0);
-                continue;
-            }
-
-            // bytes the kernel has to move: K and V once each, plus q in and o out
-            const double bytes = 2.0 * f.H * f.L * f.D * sizeof(half)
-                               + 2.0 * f.H * f.D * sizeof(half);
-
-            auto flush_l2 = [&]() {
-                CUDA_CHECK(cudaMemsetAsync(d_flush, 0, flush_bytes, 0));
-            };
-
-            const float est_ms = time_kernels(run_kernel, 1, 1, flush_l2);
-            const float ms = time_kernels(run_kernel, WARMUP, choose_iterations(est_ms), flush_l2);
-            const double gbps = bytes / (ms / 1e3) / 1e9;
-            const double pct  = gbps / ceiling * 100.0;
-
-            print_row(args.csv, e, f, r, ms, bytes, gbps, ceiling, pct);
+            c.free_all();
         }
-
-        cudaFree(d_q); cudaFree(d_K); cudaFree(d_V); cudaFree(d_o);
     }
 
     if (d_flush) cudaFree(d_flush);
