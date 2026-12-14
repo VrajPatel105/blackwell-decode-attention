@@ -11,7 +11,7 @@ constexpr int NUM_THREADS = 256;
 constexpr int ELE_PER_THREAD = 32;
 constexpr int THREADS_PER_WARP = 32;
 constexpr int d_k = 128;
-constexpr int S = 4; // the number we are splitting our one one head with 
+constexpr int S = 32; // the number we are splitting our one one head with 
 
     __global__ void decode_02_split(const half* q, const half* K, const half* V, half* o, float* m_ptr, float* l_ptr, float* o_ptr, size_t num_heads, size_t seq_len){
 

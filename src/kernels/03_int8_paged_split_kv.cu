@@ -12,7 +12,7 @@ constexpr int NUM_THREADS = 256;
 constexpr int ELE_PER_THREAD = 32;
 constexpr int THREADS_PER_WARP = 32;
 constexpr int d_k = 128;
-constexpr int S = 4;
+constexpr int S = 32;
 constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of how long on block is in the mem. 
 
     __global__ void decode_03_int8_paged(const half* q, const int8_t* K_pool, const int8_t* V_pool, 

@@ -4,6 +4,8 @@ A CUDA C++ kernel for decode attention: one new query token looks at all the cac
 
 The INT8 paged K/V layout comes from my paged inference engine. This repo does not depend on the engine. I kept the two projects separate, so it runs on test data in the same layout.
 
+Profiling shows the INT8 kernel runs about 2.8 times as many instructions as the fp16 split kernel and makes about as many memory requests, despite reading half the bytes. I am still working on the fix.
+
 ## Kernels
 
 1. `01_single_block_fp16`: one thread block per head.
