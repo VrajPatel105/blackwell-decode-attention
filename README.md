@@ -12,27 +12,29 @@ The INT8 paged K/V layout comes from my paged inference engine. This repo does n
 
 ## Results
 
-RTX 5080 Laptop, 32 heads, head size 128.
+RTX 5080 Laptop, 32 heads, head size 128. The split kernels use 32 splits (`S = 32`). Each number is the median of 5 runs.
 
 Time in milliseconds (lower is better):
 
 | Cached tokens | Single block (fp16) | Split K/V (fp16) | Paged (INT8) |
 |---|---|---|---|
-| 1024 | 0.069 | 0.047 | 0.073 |
-| 4097 | 0.264 | 0.143 | 0.243 |
-| 8192 | 0.465 | 0.348 | 0.479 |
+| 1024 | 0.069 | 0.045 | 0.061 |
+| 4097 | 0.265 | 0.119 | 0.172 |
+| 8192 | 0.467 | 0.208 | 0.344 |
 
-Percent of the memory bandwidth ceiling, about 779 GB/s (higher is better):
+Percent of the memory bandwidth ceiling, about 780 GB/s (higher is better):
 
 | Cached tokens | Single block (fp16) | Split K/V (fp16) | Paged (INT8) |
 |---|---|---|---|
-| 1024 | 31% | 46% | 15% |
-| 4097 | 33% | 60% | 18% |
-| 8192 | 37% | 50% | 18% |
+| 1024 | 31% | 48% | 18% |
+| 4097 | 33% | 73% | 25% |
+| 8192 | 37% | 83% | 25% |
 
 The ceiling is the measured speed of a plain GPU memory copy. The percent shows how close each kernel gets to it, based on the bytes that kernel has to move.
 
-- Splitting K/V makes long sequences faster. At 4097 tokens it is about 1.8 times faster.
+- At 4097 and 8192 tokens, splitting K/V is about 2.2 times faster than a single block.
+- At short lengths (100 tokens or fewer), splitting is slower than a single block.
+- I tried 1 to 64 splits. 32 was the best for long sequences.
 - The INT8 kernel gives correct results but is slower than the fp16 split kernel, even though it reads about half as many bytes. I have not found the reason yet. Profiling it is the next step.
 
 ## Correctness
@@ -50,4 +52,5 @@ cmake -S . -B build
 cmake --build build -j
 ./build/decode           # correctness only
 ./build/decode --bench   # correctness and timing
+python scripts/sweep.py  # compare split counts
 ```
