@@ -4,8 +4,6 @@ A CUDA C++ kernel for decode attention: one new query token looks at all the cac
 
 The INT8 paged K/V layout comes from my paged inference engine. This repo does not depend on the engine. I kept the two projects separate, so it runs on test data in the same layout.
 
-Profiling shows the INT8 kernel runs about 2.8 times as many instructions as the fp16 split kernel and makes about as many memory requests, despite reading half the bytes. I am still working on the fix.
-
 ## Kernels
 
 1. `01_single_block_fp16`: one thread block per head.
@@ -37,7 +35,7 @@ The ceiling is the measured speed of a plain GPU memory copy. The percent shows 
 - At 4097 and 8192 tokens, splitting K/V is about 2.2 times faster than a single block.
 - At short lengths (100 tokens or fewer), splitting is slower than a single block.
 - I tried 1 to 64 splits. 32 was the best for long sequences.
-- The INT8 kernel gives correct results but is slower than the fp16 split kernel, even though it reads about half as many bytes. I have not found the reason yet. Profiling it is the next step.
+- The INT8 kernel gives correct results but is slower than the fp16 split kernel, even though it reads about half as many bytes. Profiling shows it runs about 2.8 times as many instructions and makes about as many memory requests. I am still working on the fix.
 
 ## Correctness
 
