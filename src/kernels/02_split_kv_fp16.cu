@@ -206,7 +206,7 @@ constexpr int S = 8; // the number we are splitting our one one head with
 
     }
 
-    __global__ void decode_02_merge(const float* m_ptr, const float* l_ptr, const float* o_ptr, half* out, size_t num_heads, size_t seq_len){
+    __global__ void decode_02_merge(const float* m_ptr, const float* l_ptr, const float* o_ptr, half* out, size_t num_heads){
         
         size_t bx = blockIdx.x;
         size_t tx = threadIdx.x;
@@ -278,7 +278,7 @@ void decode_02_split_kv_fp16(const half* q, const half* K, const half* V, half* 
     }
 
     decode_02_split<<<split_grid, split_block, shmem_bytes, stream>>>(q, K, V, o, d_m, d_l, d_o, num_heads, seq_len);
-    decode_02_merge<<<merge_grid, merge_block, 0, stream>>>(d_m, d_l, d_o, o, num_heads, seq_len);
+    decode_02_merge<<<merge_grid, merge_block, 0, stream>>>(d_m, d_l, d_o, o, num_heads);
     CUDA_CHECK(cudaGetLastError());
 
 }
