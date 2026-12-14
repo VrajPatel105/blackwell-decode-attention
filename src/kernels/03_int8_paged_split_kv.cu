@@ -197,11 +197,26 @@ constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of 
         int total_ph = ceil_div(chunk_rows, size_t(2));
         for(size_t ph = 0; ph < total_ph; ph++){
 
-            size_t p = row_group + 2 * ph;
+
+
+            size_t p = row_group + 2 * ph + chunk_start_row;
 
             if(p < chunk_rows){
+
+                size_t row_in_sequence = chunk_start_row + p;
+                size_t logical_block = row_in_sequence / BLOCK_SIZE;
+                size_t slot_within_block = row_in_sequence % BLOCK_SIZE;
+                size_t physical_block = block_table[logical_block];
+                size_t which_block = physical_block * num_heads * BLOCK_SIZE * d_k;
+                size_t which_head = head * BLOCK_SIZE * d_k;
+                size_t which_slot = slot_within_block * d_k;
+                size_t v_pool_index = which_block + which_head + which_slot;
+                size_t v_scale_index = physical_block * num_heads + head;
+
+
                 float w = scores[p];
-                float v = __half2float(V[k_v_offset + p * d_k + col]);
+                float v = V_pool[v_pool_index];
+                v = v * v_scale[v_scale_index];
                 acc += w * v;
             }
 
