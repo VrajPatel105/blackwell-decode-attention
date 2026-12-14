@@ -4,6 +4,16 @@
 #include <cmath>
 
 
+// in this file,  we will have int8 paged tensors. make_fixtures_int8.py is the file that generates those fixtures
+
+// block_table : [x] 1d = [1,3,7]
+// q : [head][d_k] fp16
+// expected : [head][d_k] fp32
+// k_pool v_pool : [10][32][64][128] k_pool[block][head][slot][d] int8
+// k_scale v_scale : [10][32] [blocks][head] fp32
+
+
+
 namespace{
 
 #define FULL_MASK 0xffffffff
@@ -11,14 +21,14 @@ constexpr int NUM_THREADS = 256;
 constexpr int ELE_PER_THREAD = 32;
 constexpr int THREADS_PER_WARP = 32;
 constexpr int d_k = 128;
-constexpr int S = 8; // the number we are splitting our one one head with 
+constexpr int S = 8;
+constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of how long on block is in the mem. 
 
-    __global__ void decode_02_split(const half* q, const half* K, const half* V, half* o, float* m_ptr, float* l_ptr, float* o_ptr, size_t num_heads, size_t seq_len){
-
-        // This is the first split kernel.
-        // Here, the main idea is to get more blocks per SM. 
-        // Compared to previous kernel 01, where one head was one block, here we will split one head into S blocks (chunk). 
-        // this will result in more blocks being taken by a single SM, hence more work parallely within a block itself.
+    __global__ void decode_03_int8_paged(const half* q, const int8_t* K_pool, const int8_t* V_pool, 
+                                    float* m_ptr, float* l_ptr, float* o_ptr, size_t num_heads, 
+                                    size_t seq_len, const int* block_table, 
+                                    const float* k_scale, const float* v_scale
+        ){
 
         const float scale = rsqrtf((float)d_k);
 
@@ -27,10 +37,6 @@ constexpr int S = 8; // the number we are splitting our one one head with
 
         size_t bx = blockIdx.x;
         size_t tx = threadIdx.x;
-
-        // bx is     0 1 2 3 , 4 5 6 7 , 8 9 10 11
-        // head is   0 0 0 0 , 1 1 1 1 , 2 2 2  2 
-        // chunk is  0 1 2 3 , 0 1 2 3 , 0 1 2  3
 
         size_t head = bx / S; // the current head 
         size_t chunk = bx % S; // current chunk within that head. 
@@ -206,7 +212,7 @@ constexpr int S = 8; // the number we are splitting our one one head with
 
     }
 
-    __global__ void decode_02_merge(const float* m_ptr, const float* l_ptr, const float* o_ptr, half* out, size_t num_heads, size_t seq_len){
+    __global__ void decode_03_merge(const float* m_ptr, const float* l_ptr, const float* o_ptr, half* out, size_t num_heads){
         
         size_t bx = blockIdx.x;
         size_t tx = threadIdx.x;
@@ -249,8 +255,9 @@ constexpr int S = 8; // the number we are splitting our one one head with
 
 } // namespace
 
-void decode_02_split_kv_fp16(const half* q, const half* K, const half* V, half* o, int num_heads, int seq_len, cudaStream_t stream){
-
+void decode_03_int8_paged_split_kv(const half* q, const int8_t* K_pool, const int8_t* V_pool, half* o,
+                                   int num_heads, int seq_len, int* block_table,
+                                   float* k_scale, float* v_scale, cudaStream_t stream)
     size_t total_blocks = num_heads * S;
 
     dim3 split_grid(total_blocks);
@@ -277,8 +284,8 @@ void decode_02_split_kv_fp16(const half* q, const half* K, const half* V, half* 
         CUDA_CHECK(cudaMalloc((void**)&d_o, total_blocks * d_k * sizeof(float)));
     }
 
-    decode_02_split<<<split_grid, split_block, shmem_bytes, stream>>>(q, K, V, o, d_m, d_l, d_o, num_heads, seq_len);
-    decode_02_merge<<<merge_grid, merge_block, 0, stream>>>(d_m, d_l, d_o, o, num_heads, seq_len);
+    decode_03_int8_paged<<<split_grid, split_block, shmem_bytes, stream>>>(q, K_pool, V_pool, d_m, d_l, d_o, num_heads, seq_len, block_table, k_scale, v_scale);
+    decode_03_merge<<<merge_grid, merge_block, 0, stream>>>(d_m, d_l, d_o, o, num_heads);
     CUDA_CHECK(cudaGetLastError());
 
 }
