@@ -3,16 +3,7 @@
 #include <cuda_fp16.h>
 #include <cmath>
 
-
 // in this file,  we will have int8 paged tensors. make_fixtures_int8.py is the file that generates those fixtures
-
-// block_table : [x] 1d = [1,3,7]
-// q : [head][d_k] fp16
-// expected : [head][d_k] fp32
-// k_pool v_pool : [10][32][64][128] k_pool[block][head][slot][d] int8
-// k_scale v_scale : [10][32] [blocks][head] fp32
-
-
 
 namespace{
 
@@ -29,6 +20,12 @@ constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of 
                                     size_t seq_len, const int* block_table, 
                                     const float* k_scale, const float* v_scale
         ){
+
+        // block_table : [x] 1d = [1,3,7]
+        // q : [head][d_k] fp16
+        // expected : [head][d_k] fp32
+        // k_pool v_pool : [10][32][64][128] k_pool[block][head][slot][d] int8
+        // k_scale v_scale : [10][32] [blocks][head] fp32
 
         const float scale = rsqrtf((float)d_k);
 
@@ -67,15 +64,35 @@ constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of 
 
         for(int ph = 0; ph < phases; ph++){
 
-            const size_t row = ph * ELE_PER_THREAD * NUM_THREADS + tx * ELE_PER_THREAD;
 
-            size_t k_address = k_v_offset + row;
+            size_t row_start_within_chunk = ph * rows_per_phase + tx / (d_k / ELE_PER_THREAD); // this already gives us the current row
+            size_t slice_within_row = tx % (d_k / ELE_PER_THREAD); // this gives us the slice number. 
 
+            // now which block holds that selected row 
+            size_t row_in_sequence = chunk_start_row + row_start_within_chunk;
+            size_t logical_block = row_in_sequence / BLOCK_SIZE; // the block within the block table this should lie in
+            size_t slot_within_block = row_in_sequence % BLOCK_SIZE;
+            
             float accu = 0.0f;
-            for(size_t k = 0; k < ELE_PER_THREAD; k++){
-                if(k_address + k < (k_v_offset + d_k * chunk_rows)){
-                    accu += q_value_register[k] * __half2float(K[k_address + k]);
+            if(row_in_sequence < chunk_end_row){
+                // now that we have the exact block id that we want(logical_block) , we read that from the block_table
+                size_t physical_block = block_table[logical_block];
+
+                // now writing the final index that goes from block -> head -> slot -> slice 
+                size_t which_block = physical_block * num_heads * BLOCK_SIZE * d_k;
+                size_t which_head = head * BLOCK_SIZE * d_k;
+                size_t which_slot = slot_within_block * d_k;
+                size_t which_slice = slice_within_row * ELE_PER_THREAD;
+                size_t k_pool_index = which_block + which_head + which_slot + which_slice;
+                
+                for(size_t k = 0; k < ELE_PER_THREAD; k++){
+                    accu += q_value_register[k] * K_pool[k_pool_index + k];
                 }
+                
+                // now multiply the block's scale
+                size_t k_scale_index = physical_block * num_heads + head;
+                accu *= k_scale[k_scale_index];
+
             }
 
             for(int offset = 2; offset > 0; offset--){
@@ -84,10 +101,9 @@ constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of 
             
             }
 
-            size_t row_start_within_head = ph * rows_per_phase + tx / (d_k / ELE_PER_THREAD);
 
-            if(tx % (d_k / ELE_PER_THREAD) == 0 && row_start_within_head < chunk_rows){
-                scores[row_start_within_head] = accu * scale;
+            if(tx % (d_k / ELE_PER_THREAD) == 0 && row_start_within_chunk < chunk_rows){
+                scores[row_start_within_chunk] = accu * scale;
             }
 
 
@@ -257,7 +273,7 @@ constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of 
 
 void decode_03_int8_paged_split_kv(const half* q, const int8_t* K_pool, const int8_t* V_pool, half* o,
                                    int num_heads, int seq_len, int* block_table,
-                                   float* k_scale, float* v_scale, cudaStream_t stream)
+                                   float* k_scale, float* v_scale, cudaStream_t stream){
     size_t total_blocks = num_heads * S;
 
     dim3 split_grid(total_blocks);
