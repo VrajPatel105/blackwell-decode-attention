@@ -38,12 +38,8 @@ constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of 
         size_t head = bx / S; // the current head 
         size_t chunk = bx % S; // current chunk within that head. 
         size_t rows_per_chunk = ceil_div(seq_len, S);
-        
-        size_t head_offset = head * seq_len * d_k;
-        size_t chunk_offset = chunk * rows_per_chunk * d_k;
 
         size_t q_offset = head * d_k;
-        size_t k_v_offset = head_offset + chunk_offset;
 
         size_t chunk_start_row = chunk * rows_per_chunk;
         size_t chunk_end_row = chunk_start_row + rows_per_chunk;
@@ -199,7 +195,7 @@ constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of 
 
 
 
-            size_t p = row_group + 2 * ph + chunk_start_row;
+            size_t p = row_group + 2 * ph;
 
             if(p < chunk_rows){
 
@@ -210,7 +206,7 @@ constexpr int BLOCK_SIZE = 64; // one block size for paged. basically length of 
                 size_t which_block = physical_block * num_heads * BLOCK_SIZE * d_k;
                 size_t which_head = head * BLOCK_SIZE * d_k;
                 size_t which_slot = slot_within_block * d_k;
-                size_t v_pool_index = which_block + which_head + which_slot;
+                size_t v_pool_index = which_block + which_head + which_slot + col;
                 size_t v_scale_index = physical_block * num_heads + head;
 
 
@@ -320,3 +316,12 @@ void decode_03_int8_paged_split_kv(const half* q, const int8_t* K_pool, const in
     CUDA_CHECK(cudaGetLastError());
 
 }
+
+// output 
+
+// (venv) vraj@Vraj:/mnt/c/dev/projects/blackwell-decode-attention$ ./build/decode 3
+// len_1: PASS  max_err=0.000968933  nan=0  [03_int8_paged]
+// len_100: PASS  max_err=0.000331998  nan=0  [03_int8_paged]
+// len_1024: PASS  max_err=6.00517e-05  nan=0  [03_int8_paged]
+// len_4097: PASS  max_err=3.01301e-05  nan=0  [03_int8_paged]
+// len_8192: PASS  max_err=3.01376e-05  nan=0  [03_int8_paged]
