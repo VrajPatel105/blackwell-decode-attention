@@ -35,7 +35,7 @@ The ceiling is the measured speed of a plain GPU memory copy. The percent shows 
 - At 4097 and 8192 tokens, splitting K/V is about 2.2 times faster than a single block.
 - At short lengths (100 tokens or fewer), splitting is slower than a single block.
 - I tried 1 to 64 splits. 32 was the best for long sequences.
-- The INT8 kernel gives correct results but is slower than the fp16 split kernel, even though it reads about half as many bytes. Profiling shows it runs about 2.8 times as many instructions and makes about as many memory requests. I am still working on the fix.
+- The INT8 kernel gives correct results but is slower than the fp16 split kernel, even though it reads about half as many bytes. Profiling with Nsight Compute shows it runs about 2.8 times as many instructions. In the V loop, each element needs about 18 instructions, including a second load and the address math for the paged layout, which is costly next to a single multiply-add. A fix would go through one 64-slot block at a time.
 
 ## Correctness
 
